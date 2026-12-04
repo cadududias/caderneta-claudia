@@ -7,11 +7,26 @@ const withPWA = require("next-pwa")({
   dynamicStartUrl: false,
   runtimeCaching: [
     {
-      urlPattern: ({ request, url, sameOrigin }) =>
-        sameOrigin && request.mode === "navigate" && url.pathname === "/dashboard",
+      urlPattern: ({ url }) => url.pathname.startsWith("/api/"),
+      handler: "NetworkOnly",
+      options: {
+        fetchOptions: { cache: "no-store" },
+      },
+    },
+    {
+      urlPattern: ({ request }) =>
+        ["image", "font", "style", "script"].includes(request.destination),
+      handler: "CacheFirst",
+      options: {
+        cacheName: "recursos-estaticos",
+      },
+    },
+    {
+      urlPattern: ({ request, sameOrigin }) => sameOrigin && request.mode === "navigate",
       handler: "NetworkFirst",
       options: {
         cacheName: "paginas",
+        networkTimeoutSeconds: 3,
         plugins: [
           {
             cacheWillUpdate: async ({ response }) =>
