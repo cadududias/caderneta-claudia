@@ -1,0 +1,104 @@
+name: APK Android
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7.0.1
+
+      - name: Configurar Node 24
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Sincronizar Capacitor
+        run: npx cap sync android
+
+      - name: Preparar assinatura
+        id: assinatura
+        env:
+          REPOSITORIO_PRIVADO: ${{ github.event.repository.private }}
+          SENHA_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+        run: |
+          keystore="$HOME/.android/debug.keystore"
+          install -d -m 700 "$HOME/.android"
+          umask 077
+
+          if [[ -f android/debug.keystore ]]; then
+            if [[ "$REPOSITORIO_PRIVADO" != true ]]; then
+              echo '::error::Use uma chave criptografada em repositórios públicos.'
+              exit 1
+            fi
+            install -m 600 android/debug.keystore "$keystore"
+          elif [[ -f android/debug.keystore.gpg ]]; then
+            : "${SENHA_KEYSTORE:?Cadastre o secret ANDROID_DEBUG_KEYSTORE_PASSWORD}"
+            printf '%s\n' "$SENHA_KEYSTORE" | gpg --batch --yes --pinentry-mode loopback \
+              --passphrase-fd 0 --output "$keystore" --decrypt android/debug.keystore.gpg
+          else
+            if [[ "$REPOSITORIO_PRIVADO" != true ]]; then
+              : "${SENHA_KEYSTORE:?Cadastre o secret ANDROID_DEBUG_KEYSTORE_PASSWORD antes do primeiro build}"
+            fi
+            echo 'gerar=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compilar e verificar APK de debug
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs \
+            app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Preparar backup da nova chave
+        id: backup
+        if: steps.assinatura.outputs.gerar == 'true'
+        env:
+          REPOSITORIO_PRIVADO: ${{ github.event.repository.private }}
+          SENHA_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+        run: |
+          keystore="$HOME/.android/debug.keystore"
+          test -s "$keystore"
+          if [[ "$REPOSITORIO_PRIVADO" != true ]]; then
+            backup="$RUNNER_TEMP/debug.keystore.gpg"
+            printf '%s\n' "$SENHA_KEYSTORE" | gpg --batch --yes --pinentry-mode loopback \
+              --passphrase-fd 0 --symmetric --cipher-algo AES256 --output "$backup" "$keystore"
+            keystore="$backup"
+          fi
+          echo "path=$keystore" >> "$GITHUB_OUTPUT"
+
+      - name: Disponibilizar backup da nova chave
+        if: steps.assinatura.outputs.gerar == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: ${{ steps.backup.outputs.path }}
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Disponibilizar APK de debug
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          archive: false
+          if-no-files-found: error
